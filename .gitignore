@@ -1,0 +1,15 @@
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Virtual environment (never commit this)
+venv/
+.venv/
+env/
+
+# Runtime log written at startup
+dashboard.log
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db

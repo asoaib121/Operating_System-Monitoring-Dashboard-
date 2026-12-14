@@ -1,0 +1,1591 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Linux System Monitor</title>
+<!--
+  Everything is inline: no CDN, no external fonts, no external JS/CSS.
+  The lab machine may be offline, so the page must work on its own.
+  The chart is drawn with the plain <canvas> 2D API.
+-->
+<style>
+  /* ---------- Theme (dark + colourful) ---------- */
+  :root {
+    --bg: #070b14;
+    --card: #111827;
+    --card-2: #0d1524;
+    --text: #e6edf7;
+    --muted: #93a4bd;
+    --border: #223048;
+
+    --cyan: #22d3ee;
+    --blue: #3b82f6;
+    --purple: #a78bfa;
+    --pink: #f472b6;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --orange: #fb923c;
+    --red: #fb7185;
+
+    /* default accent used by cards that do not set one */
+    --accent: var(--blue);
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    color: var(--text);
+    background-color: var(--bg);
+    /* Soft colourful glow in the background. */
+    background-image:
+      radial-gradient(900px 500px at 12% -10%, rgba(59,130,246,.20), transparent 60%),
+      radial-gradient(800px 500px at 92% -5%, rgba(167,139,250,.18), transparent 60%),
+      radial-gradient(700px 500px at 50% 110%, rgba(34,211,238,.10), transparent 60%);
+    background-attachment: fixed;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+                 Ubuntu, Cantarell, "Helvetica Neue", Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  /* Monospace + tabular numbers keep columns of values aligned. */
+  .mono {
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Visible keyboard focus for accessibility. */
+  :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    padding: 14px 20px;
+    background: rgba(9, 14, 25, .82);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+  .header-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .title {
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: .01em;
+    background: linear-gradient(90deg, var(--cyan), var(--blue), var(--purple), var(--pink));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .title small { font-weight: 400; }
+  .badge {
+    font-size: 12px;
+    padding: 4px 11px;
+    border-radius: 999px;
+    color: #c7f9ff;
+    background: rgba(34,211,238,.12);
+    border: 1px solid rgba(34,211,238,.45);
+    white-space: nowrap;
+  }
+  .badge.vm {
+    color: #ffe6a8;
+    background: rgba(251,191,36,.12);
+    border-color: rgba(251,191,36,.5);
+  }
+  .conn-lost {
+    display: none;
+    font-size: 12px;
+    font-weight: 600;
+    color: #fff;
+    background: linear-gradient(90deg, #f43f5e, #ef4444);
+    border-radius: 6px;
+    padding: 4px 10px;
+  }
+  .conn-lost.show { display: inline-block; }
+
+  .header-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 22px;
+    margin-top: 10px;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .header-meta b { color: var(--text); font-weight: 600; }
+
+  /* Red alert banner */
+  #alertBanner {
+    display: none;
+    margin: 14px 20px 0;
+    background: linear-gradient(90deg, rgba(244,63,94,.28), rgba(239,68,68,.18));
+    border: 1px solid rgba(251,113,133,.6);
+    border-left: 4px solid var(--red);
+    border-radius: 10px;
+    padding: 10px 14px;
+  }
+  #alertBanner.show { display: block; }
+  #alertBanner h3 {
+    margin: 0 0 4px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    color: var(--red);
+  }
+  #alertBanner ul { margin: 0; padding-left: 18px; }
+
+  main { padding: 16px 20px 48px; max-width: 1240px; margin: 0 auto; }
+
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
+    gap: 14px;
+  }
+
+  .card {
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(180deg, var(--card), var(--card-2));
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  /* Colourful accent line at the top of every card. */
+  .card::before {
+    content: "";
+    position: absolute;
+    left: 0; right: 0; top: 0;
+    height: 3px;
+    background: linear-gradient(90deg, var(--accent), transparent 85%);
+  }
+  .accent-cyan   { --accent: var(--cyan); }
+  .accent-blue   { --accent: var(--blue); }
+  .accent-purple { --accent: var(--purple); }
+  .accent-pink   { --accent: var(--pink); }
+  .accent-green  { --accent: var(--green); }
+  .accent-amber  { --accent: var(--amber); }
+
+  .card h2 {
+    margin: 0 0 10px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: .07em;
+    color: var(--muted);
+    font-weight: 700;
+  }
+
+  .tile-value { font-size: 28px; font-weight: 700; line-height: 1.1; }
+  .tile-sub { color: var(--muted); font-size: 12.5px; margin-top: 8px; }
+  .tile-sub div { display: flex; justify-content: space-between; gap: 8px; }
+  .tile-sub b { color: var(--text); font-weight: 500; }
+
+  .bar-track {
+    height: 8px;
+    background: rgba(148,163,184,.16);
+    border-radius: 999px;
+    overflow: hidden;
+    margin-top: 10px;
+  }
+  .bar-fill { height: 100%; width: 0%; border-radius: 999px; transition: width .35s ease; }
+
+  .section { margin-top: 16px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+
+  /* Chart */
+  #chart { width: 100%; height: 230px; display: block; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); margin-bottom: 8px; }
+  .legend i { display: inline-block; width: 12px; height: 4px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+
+  /* Segmented CPU-time bar */
+  .seg {
+    display: flex;
+    height: 16px;
+    border-radius: 999px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    background: rgba(148,163,184,.1);
+  }
+  .seg > div { height: 100%; transition: width .35s ease; }
+  .seg-legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 12px; font-size: 12.5px; }
+  .seg-legend span { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  .seg-legend b { color: var(--text); }
+
+  /* Key/value rows */
+  .kv { display: grid; gap: 8px; }
+  .kv .row { display: flex; justify-content: space-between; gap: 12px; padding-bottom: 7px; border-bottom: 1px dashed var(--border); }
+  .kv .row:last-child { border-bottom: 0; padding-bottom: 0; }
+  .kv .k { color: var(--muted); }
+  .kv .v { font-weight: 600; text-align: right; }
+
+  /* Per-core bars */
+  .core-row { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 12px; }
+  .core-row .core-name { width: 56px; color: var(--muted); }
+  .core-row .core-val { width: 46px; text-align: right; }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; }
+  td.num, th.num { text-align: right; }
+  tbody tr:hover { background: rgba(59,130,246,.08); }
+
+  .mini-bar { width: 120px; height: 8px; background: rgba(148,163,184,.16); border-radius: 999px; overflow: hidden; display: inline-block; vertical-align: middle; }
+  .mini-bar > div { height: 100%; border-radius: 999px; }
+
+  button {
+    font: inherit;
+    cursor: pointer;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: rgba(148,163,184,.08);
+    color: var(--text);
+    padding: 5px 11px;
+  }
+  button:hover { background: rgba(148,163,184,.18); }
+  .sort-btn.active {
+    background: linear-gradient(90deg, var(--blue), var(--purple));
+    color: #fff;
+    border-color: transparent;
+  }
+  .stop-btn { color: var(--red); border-color: rgba(251,113,133,.5); }
+  .stop-btn:hover { background: rgba(244,63,94,.18); }
+
+  .table-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .states { color: var(--muted); font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 6px 8px; margin-top: 8px; }
+  .chip {
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: rgba(148,163,184,.12);
+    border: 1px solid var(--border);
+  }
+  .chip b { color: var(--text); }
+  .chip.total { background: rgba(59,130,246,.16); border-color: rgba(59,130,246,.5); }
+  .chip.threads { background: rgba(167,139,250,.16); border-color: rgba(167,139,250,.5); }
+  .chip.zombie { background: rgba(244,63,94,.18); border-color: rgba(251,113,133,.6); }
+
+  /* Process state colours */
+  .st-running { color: var(--green); }
+  .st-sleeping { color: var(--blue); }
+  .st-disk-sleep { color: var(--cyan); }
+  .st-stopped { color: var(--amber); }
+  .st-zombie { color: var(--red); font-weight: 600; }
+
+  /* Toast */
+  #toast {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    max-width: 340px;
+    background: #0b1220;
+    border: 1px solid var(--border);
+    color: #fff;
+    padding: 11px 14px;
+    border-radius: 10px;
+    font-size: 13px;
+    opacity: 0;
+    transform: translateY(10px);
+    transition: opacity .2s ease, transform .2s ease;
+    pointer-events: none;
+    z-index: 50;
+  }
+  #toast.show { opacity: 1; transform: translateY(0); }
+  #toast.err { border-color: var(--red); box-shadow: 0 0 0 1px rgba(251,113,133,.35) inset; }
+  #toast.ok { border-color: var(--green); box-shadow: 0 0 0 1px rgba(52,211,153,.35) inset; }
+
+  /* ---------- Tabs (Monitor / OS Algorithms) ---------- */
+  .tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+  .tab-btn {
+    font: inherit;
+    cursor: pointer;
+    padding: 8px 18px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: rgba(148,163,184,.08);
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .tab-btn:hover { background: rgba(148,163,184,.18); color: var(--text); }
+  .tab-btn.active {
+    background: linear-gradient(90deg, var(--blue), var(--purple));
+    color: #fff;
+    border-color: transparent;
+  }
+
+  /* ---------- OS algorithm controls ---------- */
+  .controls { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: flex-end; margin-bottom: 4px; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .field select, .field input {
+    font: inherit;
+    padding: 6px 9px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: rgba(13,21,36,.9);
+    color: var(--text);
+    min-width: 96px;
+  }
+  .field.wide input { min-width: 300px; }
+  .run-btn {
+    background: linear-gradient(90deg, var(--cyan), var(--blue));
+    color: #041220;
+    border-color: transparent;
+    font-weight: 700;
+    padding: 7px 20px;
+  }
+  .run-btn:hover { filter: brightness(1.08); }
+  .algo-note { color: var(--muted); font-size: 12.5px; margin: 10px 0 12px; }
+  .subhead {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    color: var(--muted);
+    margin: 18px 0 6px;
+    font-weight: 700;
+  }
+  .metrics-row { display: flex; gap: 8px 20px; flex-wrap: wrap; margin-top: 12px; font-size: 13px; color: var(--muted); }
+  .metrics-row b { color: var(--text); font-size: 15px; }
+  .pill { padding: 2px 10px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--border); background: rgba(148,163,184,.12); }
+  .pill.ok { background: rgba(52,211,153,.16); border-color: rgba(52,211,153,.5); color: #a7f3d0; }
+  .pill.busy { background: rgba(251,191,36,.16); border-color: rgba(251,191,36,.5); color: #fde68a; }
+  #gantt { width: 100%; height: 120px; display: block; margin-top: 4px; }
+  .fault { color: var(--red); font-weight: 700; }
+  .hit { color: var(--green); font-weight: 600; }
+
+  @media (max-width: 560px) {
+    main { padding: 12px; }
+    #alertBanner { margin: 12px 12px 0; }
+    .tile-value { font-size: 24px; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-top">
+    <div class="title">Linux System Monitor <small style="color:var(--muted)">· CSE 402</small></div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <span id="connLost" class="conn-lost">Connection lost</span>
+      <span id="envBadge" class="badge">detecting…</span>
+    </div>
+  </div>
+  <div class="header-meta" id="headerMeta"></div>
+</header>
+
+<!-- Red banner, hidden when there are no alerts -->
+<div id="alertBanner">
+  <h3>Alerts</h3>
+  <ul id="alertList"></ul>
+</div>
+
+<main>
+  <!-- Tab bar: the live monitor (existing) vs the OS algorithm demos (new) -->
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="monitor">Monitor</button>
+    <button class="tab-btn" data-tab="algos">OS Algorithms</button>
+  </div>
+
+  <div id="view-monitor">
+  <!-- Summary tiles -->
+  <div class="tiles">
+    <div class="card accent-cyan">
+      <h2>CPU</h2>
+      <div class="tile-value mono" id="tileCpu">–</div>
+      <div class="tile-sub">
+        <div><span>Frequency</span><b class="mono" id="tileFreq">–</b></div>
+        <div><span>Load average</span><b class="mono" id="tileLoad">–</b></div>
+      </div>
+      <div class="bar-track"><div class="bar-fill" id="tileCpuBar"></div></div>
+    </div>
+
+    <div class="card accent-purple">
+      <h2>Memory</h2>
+      <div class="tile-value mono" id="tileMem">–</div>
+      <div class="tile-sub">
+        <div><span>Used / Total</span><b class="mono" id="tileMemUsed">–</b></div>
+        <div><span>Available</span><b class="mono" id="tileMemAvail">–</b></div>
+        <div><span>Swap</span><b class="mono" id="tileSwap">–</b></div>
+      </div>
+      <div class="bar-track"><div class="bar-fill" id="tileMemBar"></div></div>
+    </div>
+
+    <div class="card accent-green">
+      <h2>Disk (root)</h2>
+      <div class="tile-value mono" id="tileDisk">–</div>
+      <div class="tile-sub">
+        <div><span>Used / Total</span><b class="mono" id="tileDiskUsed">–</b></div>
+        <div><span>Mount</span><b class="mono" id="tileDiskMount">–</b></div>
+      </div>
+      <div class="bar-track"><div class="bar-fill" id="tileDiskBar"></div></div>
+    </div>
+
+    <div class="card accent-amber">
+      <h2>Disk I/O</h2>
+      <div class="tile-value mono" id="tileIoRead">–</div>
+      <div class="tile-sub">
+        <div><span>Write</span><b class="mono" id="tileIoWrite">–</b></div>
+        <div><span>Read total</span><b class="mono" id="tileIoTotal">–</b></div>
+      </div>
+      <div class="bar-track"><div class="bar-fill" id="tileIoBar"></div></div>
+    </div>
+
+    <div class="card accent-pink">
+      <h2>Network</h2>
+      <div class="tile-value mono" id="tileNetDown">–</div>
+      <div class="tile-sub">
+        <div><span>Upload</span><b class="mono" id="tileNetUp">–</b></div>
+        <div><span>Established TCP</span><b class="mono" id="tileNetConn">–</b></div>
+      </div>
+      <div class="bar-track"><div class="bar-fill" id="tileNetBar"></div></div>
+    </div>
+  </div>
+
+  <!-- Chart -->
+  <div class="card accent-blue section">
+    <h2>CPU &amp; Memory — last 60 samples</h2>
+    <div class="legend">
+      <span><i style="background:var(--cyan)"></i>CPU %</span>
+      <span><i style="background:var(--pink)"></i>Memory %</span>
+    </div>
+    <canvas id="chart"></canvas>
+  </div>
+
+  <!-- CPU time breakdown + per-core, side by side -->
+  <div class="grid-2 section">
+    <div class="card accent-cyan">
+      <h2>CPU time breakdown (/proc/stat)</h2>
+      <div class="seg" id="cpuSeg"></div>
+      <div class="seg-legend" id="cpuSegLegend"></div>
+    </div>
+    <div class="card accent-blue">
+      <h2>Per-core CPU</h2>
+      <div id="cores"></div>
+    </div>
+  </div>
+
+  <!-- System info + scheduler activity -->
+  <div class="grid-2 section">
+    <div class="card accent-purple">
+      <h2>System information</h2>
+      <div class="kv" id="sysInfo"></div>
+    </div>
+    <div class="card accent-green">
+      <h2>Scheduler &amp; interrupts (/proc/stat)</h2>
+      <div class="kv" id="schedInfo"></div>
+    </div>
+  </div>
+
+  <!-- Disks -->
+  <div class="card accent-green section">
+    <h2>Disks</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Mount</th><th>Device</th><th>Type</th>
+            <th class="num">Used</th><th class="num">Total</th>
+            <th class="num">%</th><th>Usage</th>
+          </tr>
+        </thead>
+        <tbody id="disksBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Processes -->
+  <div class="card accent-pink section">
+    <div class="table-head">
+      <h2 style="margin:0">Processes</h2>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button class="sort-btn active" data-sort="cpu">Sort: CPU</button>
+        <button class="sort-btn" data-sort="mem">Sort: Memory</button>
+      </div>
+    </div>
+    <div class="states" id="procStates"></div>
+    <div class="table-wrap" style="margin-top:10px">
+      <table>
+        <thead>
+          <tr>
+            <th class="num">PID</th><th>Name</th><th>User</th><th>State</th>
+            <th class="num">CPU %</th><th class="num">Mem %</th>
+            <th class="num">Threads</th><th class="num">Nice</th><th>Action</th>
+          </tr>
+        </thead>
+        <tbody id="procBody"></tbody>
+      </table>
+    </div>
+  </div>
+  </div><!-- /view-monitor -->
+
+  <!-- ===================== OS Algorithms tab ===================== -->
+  <div id="view-algos" style="display:none">
+
+    <!-- 1. CPU Scheduling -->
+    <div class="card accent-cyan section">
+      <h2>1. CPU Scheduling</h2>
+      <p class="algo-note" id="schedNote">
+        Input: top 10 live processes — burst = CPU time used (s), priority = nice value.
+      </p>
+      <div class="controls">
+        <div class="field">
+          <label for="schedAlgo">Algorithm</label>
+          <select id="schedAlgo">
+            <option value="fcfs">FCFS</option>
+            <option value="sjf">SJF</option>
+            <option value="priority">Priority</option>
+            <option value="rr">Round Robin</option>
+          </select>
+        </div>
+        <div class="field" id="quantumField">
+          <label for="schedQuantum">Quantum (s)</label>
+          <input id="schedQuantum" type="number" min="0.1" step="0.1" value="2">
+        </div>
+        <button class="run-btn" id="runSchedule">Run</button>
+      </div>
+
+      <div class="subhead">Gantt chart</div>
+      <canvas id="gantt"></canvas>
+      <div class="metrics-row" id="schedMetrics"></div>
+
+      <div class="subhead">Per-process timings</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th class="num">PID</th><th>Name</th><th class="num">Burst (s)</th>
+              <th class="num">Priority</th><th class="num">Start</th>
+              <th class="num">Completion</th><th class="num">Waiting</th>
+              <th class="num">Turnaround</th>
+            </tr>
+          </thead>
+          <tbody id="schedBody"></tbody>
+        </table>
+      </div>
+
+      <div class="subhead">Comparison — averages per algorithm</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Algorithm</th><th class="num">Avg waiting</th>
+              <th class="num">Avg turnaround</th><th class="num">Total waiting</th>
+              <th class="num">Total turnaround</th>
+            </tr>
+          </thead>
+          <tbody id="schedCompareBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 2. Memory Allocation -->
+    <div class="card accent-purple section">
+      <h2>2. Memory Allocation (contiguous)</h2>
+      <p class="algo-note">
+        Block sizes are user-defined; process sizes are the live RSS of the top 6
+        processes. Each block holds one process — the leftover space is internal fragmentation.
+      </p>
+      <div class="controls">
+        <div class="field">
+          <label for="allocAlgo">Algorithm</label>
+          <select id="allocAlgo">
+            <option value="first">First Fit</option>
+            <option value="best">Best Fit</option>
+            <option value="worst">Worst Fit</option>
+          </select>
+        </div>
+        <div class="field wide">
+          <label for="allocBlocks">Block sizes in MB (comma separated)</label>
+          <input id="allocBlocks" type="text" value="64,128,256,512,1024">
+        </div>
+        <button class="run-btn" id="runAllocate">Run</button>
+      </div>
+
+      <div class="subhead">Processes (size = RSS)</div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="num">PID</th><th>Name</th><th class="num">Size (MB)</th></tr></thead>
+          <tbody id="allocProcBody"></tbody>
+        </table>
+      </div>
+
+      <div class="subhead">Blocks &amp; placement</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th class="num">Block</th><th class="num">Size (MB)</th><th>Process</th>
+              <th class="num">Used (MB)</th><th class="num">Internal frag</th>
+            </tr>
+          </thead>
+          <tbody id="allocBlockBody"></tbody>
+        </table>
+      </div>
+
+      <div class="metrics-row" id="allocMetrics"></div>
+
+      <div class="subhead">Comparison — First / Best / Worst Fit</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Algorithm</th><th class="num">Placed</th><th class="num">Unallocated</th>
+              <th class="num">Internal frag</th><th class="num">Utilization</th>
+            </tr>
+          </thead>
+          <tbody id="allocCompareBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 3. Page Replacement -->
+    <div class="card accent-amber section">
+      <h2>3. Page Replacement</h2>
+      <p class="algo-note">
+        FIFO &amp; LRU. The default reference string is the classic example
+        (FIFO = 15 faults, LRU = 12 faults with 3 frames).
+      </p>
+      <div class="controls">
+        <div class="field">
+          <label for="pageAlgo">Algorithm</label>
+          <select id="pageAlgo">
+            <option value="fifo">FIFO</option>
+            <option value="lru">LRU</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="pageFrames">Frames</label>
+          <input id="pageFrames" type="number" min="1" max="16" value="3">
+        </div>
+        <div class="field wide">
+          <label for="pageRef">Reference string (comma separated)</label>
+          <input id="pageRef" type="text" value="7,0,1,2,0,3,0,4,2,3,0,3,2,1,2,0,1,7,0,1">
+        </div>
+        <button class="run-btn" id="runPage">Run</button>
+      </div>
+
+      <div class="metrics-row" id="pageMetrics"></div>
+
+      <div class="subhead">Step-by-step frame table</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th class="num">#</th><th class="num">Ref</th><th>Frames</th>
+            <th>Result</th><th class="num">Evicted</th></tr>
+          </thead>
+          <tbody id="pageStepBody"></tbody>
+        </table>
+      </div>
+
+      <div class="subhead">FIFO vs LRU</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Algorithm</th><th class="num">Faults</th><th class="num">Hits</th>
+            <th class="num">Fault rate</th></tr>
+          </thead>
+          <tbody id="pageCompareBody"></tbody>
+        </table>
+      </div>
+
+      <div class="subhead">Real page faults (/proc/vmstat)</div>
+      <div class="kv" id="realFaults"></div>
+    </div>
+
+    <!-- 4. Synchronization -->
+    <div class="card accent-green section">
+      <h2>4. Synchronization</h2>
+      <p class="algo-note">
+        threading.Lock protects shared state (dashboard.log + metric caches);
+        threading.Semaphore limits how many heavy requests run at once. Refreshes every 3s.
+      </p>
+      <div class="subhead">Locks</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Lock</th><th>Protects</th><th>State</th><th class="num">Acquisitions</th></tr>
+          </thead>
+          <tbody id="syncLockBody"></tbody>
+        </table>
+      </div>
+      <div class="subhead">Semaphore</div>
+      <div class="kv" id="syncSem"></div>
+    </div>
+
+  </div><!-- /view-algos -->
+</main>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+// Escape untrusted text (process names, users, devices) before it goes into
+// innerHTML. This prevents XSS from a process called e.g. "<img onerror=...>".
+function esc(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// Bytes -> human readable (KB / MB / GB ...).
+function formatBytes(bytes) {
+  if (bytes === null || bytes === undefined || isNaN(bytes)) return "–";
+  if (bytes < 1024) return bytes + " B";
+  const units = ["KB", "MB", "GB", "TB", "PB"];
+  let value = bytes / 1024;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) { value /= 1024; i++; }
+  return (value >= 10 ? value.toFixed(0) : value.toFixed(1)) + " " + units[i];
+}
+
+function formatSpeed(bytesPerSec) { return formatBytes(bytesPerSec) + "/s"; }
+
+// Thousands separators for large counters.
+function formatCount(n) {
+  if (n === null || n === undefined) return "–";
+  return Number(n).toLocaleString("en-US");
+}
+
+function formatUptime(seconds) {
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  return d + "d " + h + "h " + m + "m";
+}
+
+function formatTime(unixSeconds) {
+  if (!unixSeconds) return "–";
+  return new Date(unixSeconds * 1000).toLocaleString();
+}
+
+// Bar colour rules: normal below (limit-20), amber up to the limit, red at/above.
+function barColor(percent, limit) {
+  if (percent >= limit) return "linear-gradient(90deg,#fb7185,#ef4444)";
+  if (percent >= limit - 20) return "linear-gradient(90deg,#fbbf24,#f59e0b)";
+  return "linear-gradient(90deg,#22d3ee,#3b82f6)";
+}
+
+// Default colour for healthy progress bars (used for I/O and network tiles).
+const OK_GRADIENT = "linear-gradient(90deg,#22d3ee,#3b82f6)";
+
+// Colours for the CPU-time segments (user / system / idle / ...).
+const SEG_COLORS = {
+  user: "#3b82f6", nice: "#a78bfa", system: "#f472b6",
+  irq: "#fbbf24", softirq: "#fb923c", steal: "#ef4444",
+  iowait: "#22d3ee", idle: "#334155"
+};
+
+// Friendly names for the values systemd-detect-virt returns.
+const VIRT_NAMES = {
+  oracle: "VirtualBox", kvm: "KVM", qemu: "QEMU", vmware: "VMware",
+  microsoft: "Hyper-V", xen: "Xen", docker: "Docker", lxc: "LXC",
+  podman: "Podman", bochs: "Bochs", parallels: "Parallels"
+};
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+let sortKey = "cpu";            // current process sort column
+let pollTimer = null;           // setTimeout handle
+let inFlight = false;           // guard against overlapping polls
+let cpuHistory = [];            // last 60 CPU % samples
+let memHistory = [];            // last 60 memory % samples
+let netPeak = 1;                // rolling peak download speed, for the tile bar
+let ioPeak = 1;                 // rolling peak disk read speed, for the tile bar
+let LIMITS_CACHE = { cpu: 90, memory: 85, disk: 80 };
+const MAX_SAMPLES = 60;
+
+// ---------------------------------------------------------------------------
+// Polling: every 2s using setTimeout AFTER each fetch completes.
+// ---------------------------------------------------------------------------
+async function poll() {
+  if (inFlight) return;
+  inFlight = true;
+  try {
+    const res = await fetch("/api/stats?sort=" + encodeURIComponent(sortKey), { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    document.getElementById("connLost").classList.remove("show");
+    render(data);
+  } catch (err) {
+    // Show "Connection lost" in the header and keep retrying.
+    document.getElementById("connLost").classList.add("show");
+  } finally {
+    inFlight = false;
+    pollTimer = setTimeout(poll, 2000);
+  }
+}
+
+function setSort(key) {
+  if (key === sortKey) return;
+  sortKey = key;
+  document.querySelectorAll(".sort-btn").forEach(function (b) {
+    b.classList.toggle("active", b.dataset.sort === key);
+  });
+  clearTimeout(pollTimer);
+  poll(); // refresh immediately with the new sort order
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+function render(data) {
+  LIMITS_CACHE = data.limits;   // thresholds from the backend
+  renderHeader(data);
+  renderAlerts(data.alerts);
+  renderTiles(data);
+  pushSamples(data);
+  drawChart();
+  renderCpuBreakdown(data.cpu);
+  renderCores(data.cpu);
+  renderSystemInfo(data);
+  renderScheduler(data);
+  renderDisks(data.disks);
+  renderProcesses(data);
+}
+
+function renderHeader(data) {
+  const env = data.environment;
+  const badge = document.getElementById("envBadge");
+  if (env.is_virtual) {
+    const nice = VIRT_NAMES[env.type] || env.type;
+    badge.textContent = "Running in: " + env.type + " (" + nice + ")";
+    badge.classList.add("vm");
+  } else {
+    badge.textContent = "Running on: physical machine";
+    badge.classList.remove("vm");
+  }
+
+  const load = data.cpu.load_avg.map(function (v) { return v.toFixed(2); }).join("  ");
+  document.getElementById("headerMeta").innerHTML =
+    "<span>Host <b>" + esc(data.hostname) + "</b></span>" +
+    "<span>OS <b>" + esc(data.os_version) + "</b></span>" +
+    "<span>Kernel <b>" + esc(data.kernel) + "</b></span>" +
+    "<span>CPU <b>" + esc(data.cpu.model) + "</b> (" + data.cpu.count + " cores)</span>" +
+    "<span>Uptime <b>" + formatUptime(data.uptime) + "</b></span>" +
+    "<span>Load <b class='mono'>" + load + "</b></span>";
+}
+
+function renderAlerts(alerts) {
+  const banner = document.getElementById("alertBanner");
+  const list = document.getElementById("alertList");
+  if (!alerts || alerts.length === 0) {
+    banner.classList.remove("show");
+    list.innerHTML = "";
+    return;
+  }
+  list.innerHTML = alerts.map(function (a) {
+    return "<li>" + esc(a.message) + "</li>";
+  }).join("");
+  banner.classList.add("show");
+}
+
+function renderTiles(data) {
+  const limits = data.limits;
+
+  // CPU
+  const cpu = data.cpu.percent;
+  document.getElementById("tileCpu").textContent = cpu.toFixed(1) + "%";
+  const freq = data.cpu.freq;
+  document.getElementById("tileFreq").textContent = freq
+    ? (freq.current >= 1000 ? (freq.current / 1000).toFixed(2) + " GHz" : freq.current + " MHz")
+    : "n/a";
+  document.getElementById("tileLoad").textContent =
+    data.cpu.load_avg.map(function (v) { return v.toFixed(2); }).join(" / ");
+  setBar("tileCpuBar", cpu, barColor(cpu, limits.cpu));
+
+  // Memory
+  const mem = data.memory;
+  document.getElementById("tileMem").textContent = mem.percent.toFixed(1) + "%";
+  document.getElementById("tileMemUsed").textContent =
+    formatBytes(mem.used) + " / " + formatBytes(mem.total);
+  document.getElementById("tileMemAvail").textContent = formatBytes(mem.available);
+  document.getElementById("tileSwap").textContent =
+    formatBytes(mem.swap_used) + " / " + formatBytes(mem.swap_total) +
+    " (" + mem.swap_percent.toFixed(0) + "%)";
+  setBar("tileMemBar", mem.percent, barColor(mem.percent, limits.memory));
+
+  // Disk: prefer the "/" root partition, otherwise the first disk.
+  let root = null;
+  for (let i = 0; i < data.disks.length; i++) {
+    if (data.disks[i].mount === "/") { root = data.disks[i]; break; }
+  }
+  if (!root && data.disks.length > 0) root = data.disks[0];
+  const diskPct = root ? root.percent : 0;
+  document.getElementById("tileDisk").textContent = root ? diskPct.toFixed(1) + "%" : "–";
+  document.getElementById("tileDiskUsed").textContent =
+    root ? formatBytes(root.used) + " / " + formatBytes(root.total) : "–";
+  document.getElementById("tileDiskMount").textContent = root ? esc(root.mount) : "no disk";
+  setBar("tileDiskBar", diskPct, barColor(diskPct, limits.disk));
+
+  // Disk I/O
+  const io = data.disk_io;
+  if (io.available) {
+    document.getElementById("tileIoRead").textContent = formatSpeed(io.read);
+    document.getElementById("tileIoWrite").textContent = formatSpeed(io.write);
+    document.getElementById("tileIoTotal").textContent = formatBytes(io.total_read);
+    if (io.read > ioPeak) ioPeak = io.read;
+    setBar("tileIoBar", (io.read / ioPeak) * 100, OK_GRADIENT);
+  } else {
+    document.getElementById("tileIoRead").textContent = "n/a";
+    document.getElementById("tileIoWrite").textContent = "n/a";
+    document.getElementById("tileIoTotal").textContent = "n/a";
+    setBar("tileIoBar", 0, OK_GRADIENT);
+  }
+
+  // Network
+  const net = data.network;
+  document.getElementById("tileNetDown").textContent = formatSpeed(net.download);
+  document.getElementById("tileNetUp").textContent = formatSpeed(net.upload);
+  document.getElementById("tileNetConn").textContent =
+    net.established < 0 ? "n/a (needs root)" : formatCount(net.established);
+  if (net.download > netPeak) netPeak = net.download;
+  setBar("tileNetBar", (net.download / netPeak) * 100, OK_GRADIENT);
+}
+
+function setBar(id, percent, background) {
+  const bar = document.getElementById(id);
+  bar.style.width = Math.max(0, Math.min(percent, 100)) + "%";
+  bar.style.background = background;
+}
+
+function pushSamples(data) {
+  cpuHistory.push(data.cpu.percent);
+  memHistory.push(data.memory.percent);
+  if (cpuHistory.length > MAX_SAMPLES) cpuHistory.shift();
+  if (memHistory.length > MAX_SAMPLES) memHistory.shift();
+}
+
+// Segmented "CPU time breakdown" bar (user / system / idle / ...).
+function renderCpuBreakdown(cpu) {
+  const times = cpu.times || {};
+  const order = ["user", "nice", "system", "irq", "softirq", "steal", "iowait", "idle"];
+  let segHtml = "";
+  let legHtml = "";
+  for (let i = 0; i < order.length; i++) {
+    const key = order[i];
+    const value = times[key];
+    if (value === undefined) continue;
+    const color = SEG_COLORS[key] || "#64748b";
+    segHtml += "<div style='width:" + Math.max(value, 0) + "%;background:" + color + "' title='" +
+      key + ": " + value.toFixed(1) + "%'></div>";
+    legHtml += "<span><i style='display:inline-block;width:10px;height:10px;border-radius:3px;background:" +
+      color + "'></i>" + esc(key) + " <b class='mono'>" + value.toFixed(1) + "%</b></span>";
+  }
+  document.getElementById("cpuSeg").innerHTML = segHtml;
+  document.getElementById("cpuSegLegend").innerHTML = legHtml ||
+    "<span>not available on this platform</span>";
+}
+
+function renderCores(cpu) {
+  const box = document.getElementById("cores");
+  const per = cpu.per_core || [];
+  let html = "";
+  for (let i = 0; i < per.length; i++) {
+    const v = per[i];
+    html += "<div class='core-row'>" +
+      "<span class='core-name'>core " + i + "</span>" +
+      "<span class='bar-track' style='flex:1;margin:0'><span class='bar-fill' style='display:block;width:" +
+        Math.max(0, Math.min(v, 100)) + "%;background:" + barColor(v, LIMITS_CACHE.cpu) + "'></span></span>" +
+      "<span class='core-val mono'>" + v.toFixed(0) + "%</span>" +
+      "</div>";
+  }
+  box.innerHTML = html || "<span style='color:var(--muted)'>No core data</span>";
+}
+
+function renderSystemInfo(data) {
+  const users = data.users || { count: 0, sessions: [] };
+  const names = users.sessions.map(function (s) { return s.name; });
+  const uniqueNames = names.filter(function (n, i) { return names.indexOf(n) === i; });
+
+  let rows = "";
+  rows += kvRow("Hostname", esc(data.hostname));
+  rows += kvRow("Operating system", esc(data.os_version));
+  rows += kvRow("Kernel release", esc(data.kernel));
+  rows += kvRow("CPU model", esc(data.cpu.model) + " &times; " + data.cpu.count);
+  rows += kvRow("Boot time", formatTime(data.boot_time));
+  rows += kvRow("Uptime", formatUptime(data.uptime));
+  rows += kvRow("Logged-in users",
+    users.count + (uniqueNames.length ? " (" + esc(uniqueNames.join(", ")) + ")" : ""));
+  rows += kvRow("Total processes", formatCount(data.process_total));
+  rows += kvRow("Total threads", formatCount(data.process_threads));
+  document.getElementById("sysInfo").innerHTML = rows;
+}
+
+function renderScheduler(data) {
+  const act = data.activity;
+  const freq = data.cpu.freq;
+  const load = data.cpu.load_avg;
+
+  let rows = "";
+  rows += kvRow("Load average (1/5/15)",
+    "<span class='mono'>" + load.map(function (v) { return v.toFixed(2); }).join(" / ") + "</span>");
+  rows += kvRow("Context switches (total)", formatCount(act.context_switches));
+  rows += kvRow("Context switches / sec", formatCount(act.ctxt_rate));
+  rows += kvRow("Interrupts (total)", formatCount(act.interrupts));
+  rows += kvRow("Interrupts / sec", formatCount(act.intr_rate));
+  rows += kvRow("CPU frequency", freq
+    ? ("<span class='mono'>" + freq.current + " MHz</span> (min " + freq.min + " / max " + freq.max + ")")
+    : "n/a");
+  rows += kvRow("Processes / threads", formatCount(data.process_total) + " / " + formatCount(data.process_threads));
+  document.getElementById("schedInfo").innerHTML = rows;
+}
+
+function kvRow(key, valueHtml) {
+  return "<div class='row'><span class='k'>" + key + "</span><span class='v'>" + valueHtml + "</span></div>";
+}
+
+function renderDisks(disks) {
+  const body = document.getElementById("disksBody");
+  if (!disks || disks.length === 0) {
+    body.innerHTML = "<tr><td colspan='7' style='color:var(--muted)'>No disks detected</td></tr>";
+    return;
+  }
+  const limit = LIMITS_CACHE.disk;
+  body.innerHTML = disks.map(function (d) {
+    const color = barColor(d.percent, limit);
+    return "<tr>" +
+      "<td>" + esc(d.mount) + "</td>" +
+      "<td class='mono'>" + esc(d.device) + "</td>" +
+      "<td>" + esc(d.fstype) + "</td>" +
+      "<td class='num mono'>" + formatBytes(d.used) + "</td>" +
+      "<td class='num mono'>" + formatBytes(d.total) + "</td>" +
+      "<td class='num mono'>" + d.percent.toFixed(1) + "%</td>" +
+      "<td><span class='mini-bar'><span style='display:block;height:100%;border-radius:999px;width:" +
+        Math.max(0, Math.min(d.percent, 100)) + "%;background:" + color + "'></span></span></td>" +
+      "</tr>";
+  }).join("");
+}
+
+function stateClass(state) {
+  const safe = String(state).replace(/[^a-z-]/g, "");
+  return "st-" + safe;
+}
+
+function renderProcesses(data) {
+  // Process count, per-state counts and thread total next to the heading.
+  let chips = "<span class='chip total'>Total <b>" + data.process_total + "</b></span>";
+  chips += "<span class='chip threads'>Threads <b>" + formatCount(data.process_threads) + "</b></span>";
+  const keys = Object.keys(data.process_states).sort();
+  for (let i = 0; i < keys.length; i++) {
+    const cls = keys[i] === "zombie" ? "chip zombie" : "chip";
+    chips += "<span class='" + cls + "'>" + esc(keys[i]) + " <b>" + data.process_states[keys[i]] + "</b></span>";
+  }
+  document.getElementById("procStates").innerHTML = chips;
+
+  const body = document.getElementById("procBody");
+  if (!data.processes || data.processes.length === 0) {
+    body.innerHTML = "<tr><td colspan='9' style='color:var(--muted)'>No processes</td></tr>";
+    return;
+  }
+  body.innerHTML = data.processes.map(function (p) {
+    return "<tr>" +
+      "<td class='num mono'>" + p.pid + "</td>" +
+      "<td>" + esc(p.name) + "</td>" +
+      "<td>" + esc(p.user) + "</td>" +
+      "<td class='" + stateClass(p.status) + "'>" + esc(p.status) + "</td>" +
+      "<td class='num mono'>" + p.cpu.toFixed(1) + "</td>" +
+      "<td class='num mono'>" + p.mem.toFixed(1) + "</td>" +
+      "<td class='num mono'>" + p.threads + "</td>" +
+      "<td class='num mono'>" + p.nice + "</td>" +
+      "<td><button class='stop-btn' data-pid='" + p.pid + "' data-name=\"" + esc(p.name) + "\">Stop</button></td>" +
+      "</tr>";
+  }).join("");
+}
+
+// ---------------------------------------------------------------------------
+// Canvas line chart
+// ---------------------------------------------------------------------------
+function drawChart() {
+  const canvas = document.getElementById("chart");
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = canvas.clientWidth;
+  const cssH = canvas.clientHeight;
+  if (cssW === 0 || cssH === 0) return;
+
+  // Size the backing store for the device pixel ratio (crisp on HiDPI).
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const padL = 42, padR = 12, padT = 10, padB = 20;
+  const plotW = cssW - padL - padR;
+  const plotH = cssH - padT - padB;
+
+  // Y axis: 0 / 50 / 100 % gridlines.
+  ctx.font = "11px monospace";
+  ctx.textBaseline = "middle";
+  const gridValues = [0, 50, 100];
+  for (let i = 0; i < gridValues.length; i++) {
+    const val = gridValues[i];
+    const y = padT + plotH - (val / 100) * plotH;
+    ctx.strokeStyle = "rgba(148,163,184,.22)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(padL + plotW, y);
+    ctx.stroke();
+    ctx.fillStyle = "#7f8ea8";
+    ctx.textAlign = "right";
+    ctx.fillText(val + "%", padL - 6, y);
+  }
+
+  // Draw one series as a glowing line over the last MAX_SAMPLES slots.
+  function drawSeries(samples, color) {
+    if (samples.length < 2) return;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    for (let i = 0; i < samples.length; i++) {
+      const x = padL + (i / (MAX_SAMPLES - 1)) * plotW;
+      const y = padT + plotH - (Math.max(0, Math.min(100, samples[i])) / 100) * plotH;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  drawSeries(memHistory, "#f472b6");
+  drawSeries(cpuHistory, "#22d3ee");
+}
+
+// Redraw on resize (canvas keeps its own pixel buffer).
+let resizeTimer = null;
+window.addEventListener("resize", function () {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(drawChart, 100);
+});
+
+// ---------------------------------------------------------------------------
+// Stop process + toast
+// ---------------------------------------------------------------------------
+let toastTimer = null;
+function showToast(message, kind) {
+  const toast = document.getElementById("toast");
+  toast.textContent = message;
+  toast.className = "show " + (kind || "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { toast.className = ""; }, 3500);
+}
+
+document.getElementById("procBody").addEventListener("click", async function (event) {
+  const btn = event.target.closest(".stop-btn");
+  if (!btn) return;
+  const pid = parseInt(btn.dataset.pid, 10);
+  const name = btn.dataset.name;
+  if (!window.confirm("Stop process " + name + " (PID " + pid + ") with SIGTERM?")) return;
+  try {
+    const res = await fetch("/api/kill", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pid: pid })
+    });
+    const result = await res.json();
+    if (res.ok && result.ok) {
+      showToast(result.message, "ok");
+    } else {
+      showToast(result.error || "Failed to stop process", "err");
+    }
+  } catch (err) {
+    showToast("Request failed: " + err.message, "err");
+  }
+});
+
+document.querySelectorAll(".sort-btn").forEach(function (btn) {
+  btn.addEventListener("click", function () { setSort(btn.dataset.sort); });
+});
+
+// ---------------------------------------------------------------------------
+// Tabs (Monitor / OS Algorithms)
+// ---------------------------------------------------------------------------
+let activeTab = "monitor";
+let syncTimer = null;
+let scheduleLoaded = false, allocateLoaded = false, pageLoaded = false;
+let lastGantt = null;   // last schedule result, so the Gantt can redraw on resize
+
+// Human-readable names for every algorithm id used in the UI.
+const ALGO_LABELS = {
+  fcfs: "FCFS", sjf: "SJF", priority: "Priority", rr: "Round Robin",
+  first: "First Fit", best: "Best Fit", worst: "Worst Fit",
+  fifo: "FIFO", lru: "LRU"
+};
+
+function switchTab(name) {
+  activeTab = name;
+  document.querySelectorAll(".tab-btn").forEach(function (b) {
+    b.classList.toggle("active", b.dataset.tab === name);
+  });
+  document.getElementById("view-monitor").style.display = (name === "monitor") ? "" : "none";
+  document.getElementById("view-algos").style.display = (name === "algos") ? "" : "none";
+
+  if (name === "algos") {
+    // Run each demo the first time the tab is opened, then poll sync status.
+    if (!scheduleLoaded) { scheduleLoaded = true; runSchedule(); }
+    if (!allocateLoaded) { allocateLoaded = true; runAllocate(); }
+    if (!pageLoaded) { pageLoaded = true; runPage(); }
+    refreshSync();
+    if (!syncTimer) syncTimer = setInterval(refreshSync, 3000);
+  } else if (syncTimer) {
+    clearInterval(syncTimer);
+    syncTimer = null;
+  }
+}
+
+document.querySelectorAll(".tab-btn").forEach(function (btn) {
+  btn.addEventListener("click", function () { switchTab(btn.dataset.tab); });
+});
+
+// ---------------------------------------------------------------------------
+// 1. CPU Scheduling
+// ---------------------------------------------------------------------------
+// The quantum only matters for Round Robin, so hide it for the others.
+function updateQuantumField() {
+  const isRR = document.getElementById("schedAlgo").value === "rr";
+  document.getElementById("quantumField").style.display = isRR ? "" : "none";
+}
+
+async function runSchedule() {
+  const algo = document.getElementById("schedAlgo").value;
+  const quantum = document.getElementById("schedQuantum").value || 2;
+  const url = "/api/schedule?algo=" + encodeURIComponent(algo) +
+              "&quantum=" + encodeURIComponent(quantum);
+  try {
+    const res = await fetch(url, { cache: "no-store" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    renderSchedule(data);
+  } catch (err) {
+    showToast("Schedule failed: " + err.message, "err");
+  }
+}
+
+function renderSchedule(data) {
+  const r = data.result;
+  lastGantt = r;
+  document.getElementById("schedNote").textContent =
+    "Input: top " + data.processes.length + " live processes — burst = CPU time (s), " +
+    "priority = nice. " + data.note;
+
+  drawGantt("gantt", r.gantt);
+
+  document.getElementById("schedMetrics").innerHTML =
+    "<span>Algorithm <b>" + esc(ALGO_LABELS[r.algo] || r.algo) + "</b></span>" +
+    (r.quantum ? "<span>Quantum <b>" + r.quantum + " s</b></span>" : "") +
+    "<span>Time slices <b>" + r.gantt.length + "</b></span>" +
+    "<span>Avg waiting <b>" + r.avg_waiting + " s</b></span>" +
+    "<span>Avg turnaround <b>" + r.avg_turnaround + " s</b></span>" +
+    "<span>Total waiting <b>" + r.total_waiting + " s</b></span>";
+
+  document.getElementById("schedBody").innerHTML = r.rows.map(function (p) {
+    return "<tr>" +
+      "<td class='num mono'>" + p.pid + "</td>" +
+      "<td>" + esc(p.name) + "</td>" +
+      "<td class='num mono'>" + p.burst + "</td>" +
+      "<td class='num mono'>" + p.priority + "</td>" +
+      "<td class='num mono'>" + p.start + "</td>" +
+      "<td class='num mono'>" + p.completion + "</td>" +
+      "<td class='num mono'>" + p.waiting + "</td>" +
+      "<td class='num mono'>" + p.turnaround + "</td>" +
+      "</tr>";
+  }).join("");
+
+  document.getElementById("schedCompareBody").innerHTML = data.comparison.map(function (c) {
+    const hl = c.algo === r.algo ? " style='background:rgba(59,130,246,.12)'" : "";
+    return "<tr" + hl + ">" +
+      "<td>" + esc(ALGO_LABELS[c.algo] || c.algo) + "</td>" +
+      "<td class='num mono'>" + c.avg_waiting + "</td>" +
+      "<td class='num mono'>" + c.avg_turnaround + "</td>" +
+      "<td class='num mono'>" + c.total_waiting + "</td>" +
+      "<td class='num mono'>" + c.total_turnaround + "</td>" +
+      "</tr>";
+  }).join("");
+}
+
+// Colours cycled through when drawing the Gantt bars.
+const GANTT_COLORS = ["#22d3ee", "#3b82f6", "#a78bfa", "#f472b6", "#34d399",
+                      "#fbbf24", "#fb923c", "#fb7185", "#60a5fa", "#4ade80"];
+
+function drawGantt(canvasId, gantt) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = canvas.clientWidth || 600;
+  const cssH = 120;
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  ctx.textBaseline = "middle";
+
+  if (!gantt || gantt.length === 0) {
+    ctx.fillStyle = "#93a4bd";
+    ctx.font = "12px sans-serif";
+    ctx.fillText("No data", 10, cssH / 2);
+    return;
+  }
+
+  const total = gantt[gantt.length - 1].end || 1;
+  const padL = 6, padR = 6, padT = 14, barH = 52;
+  const plotW = cssW - padL - padR;
+
+  // One colour per PID so repeated Round-Robin slices stay the same colour.
+  const colourByPid = {};
+  let idx = 0;
+  gantt.forEach(function (seg) {
+    if (!(seg.pid in colourByPid)) {
+      colourByPid[seg.pid] = GANTT_COLORS[idx % GANTT_COLORS.length];
+      idx++;
+    }
+  });
+
+  // Too many slices (Round Robin + small quantum) -> skip per-slice time labels.
+  const dense = gantt.length > 60;
+
+  gantt.forEach(function (seg) {
+    const x = padL + (seg.start / total) * plotW;
+    // Proportional width. A tiny minimum keeps a very short slice visible, but
+    // for a dense chart (Round Robin with a small quantum) the bars stay thin
+    // so they do not overlap and turn the chart into a solid block.
+    const w = Math.max(0.5, ((seg.end - seg.start) / total) * plotW);
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = colourByPid[seg.pid];
+    ctx.fillRect(x, padT, w, barH);
+    ctx.globalAlpha = 1;
+    if (w >= 1.5) {
+      ctx.strokeStyle = "#070b14";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x, padT, w, barH);
+    }
+
+    if (w > 34) {
+      ctx.fillStyle = "#04121f";
+      ctx.font = "11px monospace";
+      ctx.textAlign = "center";
+      const label = seg.name.length > 10 ? seg.name.slice(0, 9) + "…" : seg.name;
+      ctx.fillText(label, x + w / 2, padT + barH / 2);
+    }
+    // Only label individual slice start times when the chart is not crowded.
+    if (!dense) {
+      ctx.fillStyle = "#93a4bd";
+      ctx.font = "10px monospace";
+      ctx.textAlign = "left";
+      ctx.fillText(seg.start, x + 2, padT + barH + 12);
+    }
+  });
+
+  ctx.fillStyle = "#93a4bd";
+  ctx.textAlign = "right";
+  ctx.fillText(total, padL + plotW, padT + barH + 12);
+}
+
+window.addEventListener("resize", function () {
+  if (activeTab === "algos" && lastGantt) drawGantt("gantt", lastGantt.gantt);
+});
+
+// ---------------------------------------------------------------------------
+// 2. Memory Allocation
+// ---------------------------------------------------------------------------
+async function runAllocate() {
+  const algo = document.getElementById("allocAlgo").value;
+  const blocks = document.getElementById("allocBlocks").value || "";
+  const url = "/api/allocate?algo=" + encodeURIComponent(algo) +
+              "&blocks=" + encodeURIComponent(blocks);
+  try {
+    const res = await fetch(url, { cache: "no-store" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    renderAllocate(data);
+  } catch (err) {
+    showToast("Allocation failed: " + err.message, "err");
+  }
+}
+
+function renderAllocate(data) {
+  const r = data.result;
+
+  document.getElementById("allocProcBody").innerHTML = data.processes.map(function (p) {
+    return "<tr><td class='num mono'>" + p.pid + "</td><td>" + esc(p.name) +
+      "</td><td class='num mono'>" + p.size + "</td></tr>";
+  }).join("");
+
+  document.getElementById("allocBlockBody").innerHTML = r.blocks.map(function (b) {
+    const proc = b.pid === null
+      ? "<span style='color:var(--muted)'>free</span>"
+      : (esc(b.name) + " <span class='mono'>#" + b.pid + "</span>");
+    return "<tr>" +
+      "<td class='num mono'>B" + b.index + "</td>" +
+      "<td class='num mono'>" + b.size + "</td>" +
+      "<td>" + proc + "</td>" +
+      "<td class='num mono'>" + (b.pid === null ? "–" : b.used) + "</td>" +
+      "<td class='num mono'>" + (b.pid === null ? "–" : b.internal_frag) + "</td>" +
+      "</tr>";
+  }).join("");
+
+  document.getElementById("allocMetrics").innerHTML =
+    "<span>Algorithm <b>" + esc(ALGO_LABELS[r.algo]) + "</b></span>" +
+    "<span>Placed <b>" + r.allocations.length + "</b></span>" +
+    "<span>Unallocated <b>" + r.unallocated.length + "</b></span>" +
+    "<span>Internal frag <b>" + r.total_internal_frag + " MB</b></span>" +
+    "<span>Free blocks <b>" + r.total_free + " MB</b></span>" +
+    "<span>Utilization <b>" + r.utilization + "%</b></span>";
+
+  document.getElementById("allocCompareBody").innerHTML = data.comparison.map(function (c) {
+    const hl = c.algo === r.algo ? " style='background:rgba(59,130,246,.12)'" : "";
+    return "<tr" + hl + ">" +
+      "<td>" + esc(ALGO_LABELS[c.algo]) + "</td>" +
+      "<td class='num mono'>" + c.placed + "</td>" +
+      "<td class='num mono'>" + c.unallocated + "</td>" +
+      "<td class='num mono'>" + c.total_internal_frag + "</td>" +
+      "<td class='num mono'>" + c.utilization + "%</td>" +
+      "</tr>";
+  }).join("");
+}
+
+// ---------------------------------------------------------------------------
+// 3. Page Replacement
+// ---------------------------------------------------------------------------
+async function runPage() {
+  const algo = document.getElementById("pageAlgo").value;
+  const frames = document.getElementById("pageFrames").value || 3;
+  const ref = document.getElementById("pageRef").value || "";
+  const url = "/api/pagereplace?algo=" + encodeURIComponent(algo) +
+              "&frames=" + encodeURIComponent(frames) +
+              "&ref=" + encodeURIComponent(ref);
+  try {
+    const res = await fetch(url, { cache: "no-store" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    renderPage(data);
+  } catch (err) {
+    showToast("Page replacement failed: " + err.message, "err");
+  }
+}
+
+function renderPage(data) {
+  const r = data.result;
+
+  document.getElementById("pageMetrics").innerHTML =
+    "<span>Algorithm <b>" + esc(ALGO_LABELS[r.algo]) + "</b></span>" +
+    "<span>Frames <b>" + r.frames + "</b></span>" +
+    "<span>Page faults <b>" + r.faults + "</b></span>" +
+    "<span>Hits <b>" + r.hits + "</b></span>" +
+    "<span>Fault rate <b>" + (r.fault_rate * 100).toFixed(0) + "%</b></span>";
+
+  document.getElementById("pageStepBody").innerHTML = r.steps.map(function (s, i) {
+    const frames = s.frames.map(function (f) {
+      return f === -1 ? "<span style='color:var(--muted)'>–</span>"
+                      : "<span class='mono'>" + f + "</span>";
+    }).join(" | ");
+    const result = s.fault ? "<span class='fault'>FAULT</span>"
+                           : "<span class='hit'>hit</span>";
+    const evicted = (s.evicted === null || s.evicted === undefined)
+      ? "–" : ("<span class='mono'>" + s.evicted + "</span>");
+    return "<tr>" +
+      "<td class='num mono'>" + (i + 1) + "</td>" +
+      "<td class='num mono'>" + s.ref + "</td>" +
+      "<td>" + frames + "</td>" +
+      "<td>" + result + "</td>" +
+      "<td class='num'>" + evicted + "</td>" +
+      "</tr>";
+  }).join("");
+
+  document.getElementById("pageCompareBody").innerHTML = data.comparison.map(function (c) {
+    const hl = c.algo === r.algo ? " style='background:rgba(59,130,246,.12)'" : "";
+    return "<tr" + hl + ">" +
+      "<td>" + esc(ALGO_LABELS[c.algo]) + "</td>" +
+      "<td class='num mono'>" + c.faults + "</td>" +
+      "<td class='num mono'>" + c.hits + "</td>" +
+      "<td class='num mono'>" + (c.fault_rate * 100).toFixed(0) + "%</td>" +
+      "</tr>";
+  }).join("");
+
+  const rf = data.real_faults;
+  if (rf.available) {
+    document.getElementById("realFaults").innerHTML =
+      kvRow("pgfault (all page faults)", "<span class='mono'>" + formatCount(rf.pgfault) + "</span>") +
+      kvRow("pgmajfault (major faults)", "<span class='mono'>" + formatCount(rf.pgmajfault) + "</span>");
+  } else {
+    document.getElementById("realFaults").innerHTML =
+      "<div class='row'><span class='k'>/proc/vmstat</span>" +
+      "<span class='v' style='color:var(--muted)'>not available on this platform</span></div>";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Synchronization status
+// ---------------------------------------------------------------------------
+async function refreshSync() {
+  try {
+    const res = await fetch("/api/sync", { cache: "no-store" });
+    if (!res.ok) return;
+    renderSync(await res.json());
+  } catch (err) {
+    /* the panel simply keeps its previous values */
+  }
+}
+
+function renderSync(data) {
+  const body = document.getElementById("syncLockBody");
+  if (!body) return;
+
+  body.innerHTML = data.locks.map(function (l) {
+    const state = l.locked
+      ? "<span class='pill busy'>held</span>"
+      : "<span class='pill ok'>free</span>";
+    return "<tr>" +
+      "<td class='mono'>" + esc(l.name) + "</td>" +
+      "<td style='white-space:normal'>" + esc(l.protects) + "</td>" +
+      "<td>" + state + "</td>" +
+      "<td class='num mono'>" + formatCount(l.acquisitions) + "</td>" +
+      "</tr>";
+  }).join("");
+
+  const s = data.semaphore;
+  document.getElementById("syncSem").innerHTML =
+    kvRow("Name", "<span class='mono'>" + esc(s.name) + "</span>") +
+    kvRow("Protects", esc(s.protects)) +
+    kvRow("Limit", "<span class='mono'>" + s.limit + "</span>") +
+    kvRow("In use now", "<span class='mono'>" + s.in_use + "</span>") +
+    kvRow("Available", "<span class='mono'>" + s.available + "</span>") +
+    kvRow("Total acquisitions", "<span class='mono'>" + formatCount(s.total_acquisitions) + "</span>");
+}
+
+// Wire up the algorithm controls.
+document.getElementById("runSchedule").addEventListener("click", runSchedule);
+document.getElementById("runAllocate").addEventListener("click", runAllocate);
+document.getElementById("runPage").addEventListener("click", runPage);
+document.getElementById("schedAlgo").addEventListener("change", updateQuantumField);
+updateQuantumField();
+
+// ---------------------------------------------------------------------------
+// Go
+// ---------------------------------------------------------------------------
+poll();
+</script>
+</body>
+</html>
