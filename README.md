@@ -1,4 +1,4 @@
-# Linux System Monitoring Dashboard — CSE 402 (Operating System Lab)
+# Linux System Monitoring Dashboard
 
 A small web dashboard that shows live metrics of the Ubuntu machine it runs on
 (CPU, memory, disks, network, processes) and lets you stop a process with
